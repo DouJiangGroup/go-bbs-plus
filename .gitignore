@@ -1,0 +1,11 @@
+*
+
+!/.gitignore
+!/README.md
+
+!/tests/
+!/tests/**
+
+!*.go
+!go.mod
+!go.sum
