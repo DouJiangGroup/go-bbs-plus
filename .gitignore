@@ -5,6 +5,8 @@
 
 !/tests/
 !/tests/**
+!/fixtures/
+!/fixtures/**
 
 !*.go
 !go.mod
