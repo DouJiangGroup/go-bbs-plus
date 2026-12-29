@@ -1,6 +1,7 @@
 package bbs
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -156,14 +157,18 @@ func OctetsToSignature(signatureOctets []byte) (bls12381.G1Affine, fr.Element, e
 	if A.IsInfinity() {
 		return bls12381.G1Affine{}, fr.Element{}, errors.New("INVALID: G1 point is identity")
 	}
+	if !A.IsInSubGroup() {
+		return bls12381.G1Affine{}, fr.Element{}, errors.New("INVALID: G1 point not in correct subgroup")
+	}
 
 	index := OCTET_POINT_LENGTH
 	endIndex := index + OCTET_SCALAR_LENGTH
 	eBytes := signatureOctets[index:endIndex]
 	var e fr.Element
 	e.SetBytes(eBytes)
-	if e.IsZero() {
-		return bls12381.G1Affine{}, fr.Element{}, errors.New("INVALID: scalar e is zero")
+	eCanonicalBytes := e.Bytes()
+	if e.IsZero() || !bytes.Equal(eBytes, eCanonicalBytes[:]) {
+		return bls12381.G1Affine{}, fr.Element{}, errors.New("INVALID: scalar e is zero or out of range")
 	}
 
 	return A, e, nil

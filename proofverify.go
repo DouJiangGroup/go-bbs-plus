@@ -1,6 +1,7 @@
 package bbs
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/big"
@@ -319,6 +320,12 @@ func OctetsToProof(proofOctets []byte) ([]interface{}, error) {
 		if err != nil {
 			return nil, fmt.Errorf("INVALID: failed to deserialize point %d: %w", i, err)
 		}
+		if point.IsInfinity() {
+			return nil, fmt.Errorf("INVALID: proof point %d is identity", i)
+		}
+		if !point.IsInSubGroup() {
+			return nil, fmt.Errorf("INVALID: proof point %d not in correct subgroup", i)
+		}
 		proof = append(proof, point)
 		offset += OCTET_POINT_LENGTH
 	}
@@ -329,6 +336,10 @@ func OctetsToProof(proofOctets []byte) ([]interface{}, error) {
 		scalarBytes := proofOctets[offset : offset+OCTET_SCALAR_LENGTH]
 		var scalar fr.Element
 		scalar.SetBytes(scalarBytes)
+		scalarCanonicalBytes := scalar.Bytes()
+		if scalar.IsZero() || !bytes.Equal(scalarBytes, scalarCanonicalBytes[:]) {
+			return nil, fmt.Errorf("INVALID: proof scalar %d is zero or out of range", i)
+		}
 		proof = append(proof, scalar)
 		offset += OCTET_SCALAR_LENGTH
 	}
