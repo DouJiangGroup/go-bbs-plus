@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	bbs "github.com/Iscaraca/bbs/pkg/bbs"
+	bbs "github.com/crisbon/go-bbs/pkg/bbs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

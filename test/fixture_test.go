@@ -8,7 +8,7 @@ import (
 	"sort"
 	"testing"
 
-	bbs "github.com/Iscaraca/bbs/pkg/bbs"
+	bbs "github.com/crisbon/go-bbs/pkg/bbs"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/stretchr/testify/require"
 )

@@ -1,4 +1,4 @@
-module github.com/Iscaraca/bbs
+module github.com/crisbon/go-bbs
 
 go 1.23.0
 
