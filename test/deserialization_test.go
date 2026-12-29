@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	bbs "github.com/Iscaraca/bbs"
+	bbs "github.com/Iscaraca/bbs/pkg/bbs"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/stretchr/testify/require"
 )

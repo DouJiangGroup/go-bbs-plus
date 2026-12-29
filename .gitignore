@@ -3,10 +3,12 @@
 !/.gitignore
 !/README.md
 
-!/tests/
-!/tests/**
-!/fixtures/
-!/fixtures/**
+!/test/
+!/test/**
+!/docs/
+!/docs/**
+!/pkg/
+!/pkg/**
 
 !*.go
 !go.mod

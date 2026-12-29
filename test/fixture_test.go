@@ -8,7 +8,7 @@ import (
 	"sort"
 	"testing"
 
-	bbs "github.com/Iscaraca/bbs"
+	bbs "github.com/Iscaraca/bbs/pkg/bbs"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/stretchr/testify/require"
 )
@@ -79,7 +79,7 @@ func readFixture[T any](t *testing.T, path string) T {
 
 func fixtureFiles(t *testing.T, pattern string) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "fixtures", "fixture_data", "bls12-381-shake-256", pattern))
+	files, err := filepath.Glob(filepath.Join("testdata", "fixture_data", "bls12-381-shake-256", pattern))
 	require.NoError(t, err)
 	sort.Strings(files)
 	require.NotEmpty(t, files)
