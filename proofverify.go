@@ -184,9 +184,12 @@ func ProofVerifyInit(pkBytes []byte, proof []interface{}, generators []bls12381.
 	R := len(disclosedIndexes)
 	L := R + U
 
-	for _, i := range disclosedIndexes {
+	for pos, i := range disclosedIndexes {
 		if i < 0 || i > L-1 {
 			return nil, fmt.Errorf("INVALID: disclosed index %d out of range [0,%d]", i, L-1)
+		}
+		if pos > 0 && disclosedIndexes[pos-1] >= i {
+			return nil, errors.New("INVALID: disclosed indexes must be in strictly ascending order")
 		}
 	}
 
