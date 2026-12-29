@@ -63,11 +63,8 @@ func CoreSign(sk fr.Element, pkBytes []byte, generators []bls12381.G1Affine, hea
 		return nil, errors.New("INVALID: generators length")
 	}
 
-	Q1 := generators[0]
-	H := generators[1:]
-
-	// Step 1: domain = calculate_domain(PK, Q_1, (H_1, ..., H_L), header, api_id)
-	domain, err := CalculateDomain(pkBytes, Q1, H, header, apiID)
+	// Step 1: domain = calculate_domain(PK, generators, header, api_id)
+	domain, err := CalculateDomain(pkBytes, generators, header, apiID)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +97,7 @@ func CoreSign(sk fr.Element, pkBytes []byte, generators []bls12381.G1Affine, hea
 	// Q_1 * domain
 	var tmpQ bls12381.G1Jac
 	tmpQJac := bls12381.G1Jac{}
-	tmpQJac.FromAffine(&Q1)
+	tmpQJac.FromAffine(&generators[0])
 	tmpQ.ScalarMultiplication(&tmpQJac, domain.BigInt(new(big.Int)))
 	B.AddAssign(&tmpQ)
 
@@ -108,7 +105,7 @@ func CoreSign(sk fr.Element, pkBytes []byte, generators []bls12381.G1Affine, hea
 	for i := 0; i < L; i++ {
 		var tmpH bls12381.G1Jac
 		tmpHJac := bls12381.G1Jac{}
-		tmpHJac.FromAffine(&H[i])
+		tmpHJac.FromAffine(&generators[i+1])
 		tmpH.ScalarMultiplication(&tmpHJac, messages[i].BigInt(new(big.Int)))
 		B.AddAssign(&tmpH)
 	}

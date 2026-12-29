@@ -9,10 +9,27 @@ import (
 	"math"
 	"math/big"
 
+	"github.com/consensys/gnark-crypto/ecc"
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"golang.org/x/crypto/sha3"
 )
+
+// MultiExponentiationG1 computes the sum of each point multiplied by its scalar.
+func MultiExponentiationG1(points []bls12381.G1Affine, scalars []fr.Element) (bls12381.G1Affine, error) {
+	if len(points) != len(scalars) {
+		return bls12381.G1Affine{}, fmt.Errorf("INVALID: multi-exponentiation input length mismatch: %d points, %d scalars", len(points), len(scalars))
+	}
+	if len(points) == 0 {
+		return bls12381.G1Affine{}, errors.New("INVALID: multi-exponentiation inputs cannot be empty")
+	}
+
+	result, err := new(bls12381.G1Affine).MultiExp(points, scalars, ecc.MultiExpConfig{})
+	if err != nil {
+		return bls12381.G1Affine{}, fmt.Errorf("INVALID: multi-exponentiation failed: %w", err)
+	}
+	return *result, nil
+}
 
 // ================================================================
 // Encoding utilities
@@ -267,8 +284,8 @@ func MessagesToScalars(messages [][]byte, apiID []byte) ([]fr.Element, error) {
 // ================================================================
 // Domain calculation utility
 
-// CalculateDomain computes the domain scalar as per BBS spec 4.5
-func CalculateDomain(pk []byte, Q1 bls12381.G1Affine, HPoints []bls12381.G1Affine, header []byte, apiID []byte) (fr.Element, error) {
+// CalculateDomain computes the domain scalar as per BBS spec 4.2.3
+func CalculateDomain(pk []byte, generators []bls12381.G1Affine, header []byte, apiID []byte) (fr.Element, error) {
 	if header == nil {
 		header = []byte{}
 	}
@@ -280,21 +297,22 @@ func CalculateDomain(pk []byte, Q1 bls12381.G1Affine, HPoints []bls12381.G1Affin
 		return fr.Element{}, errors.New("INVALID: public key length")
 	}
 
-	L := uint64(len(HPoints))
-
-	if Q1.IsInfinity() {
-		return fr.Element{}, errors.New("INVALID: Q1 cannot be infinity")
+	if len(generators) == 0 {
+		return fr.Element{}, errors.New("INVALID: generators cannot be empty")
 	}
-	for i, h := range HPoints {
-		if h.IsInfinity() {
-			return fr.Element{}, fmt.Errorf("INVALID: H point %d cannot be infinity", i)
+
+	L := uint64(len(generators) - 1)
+	for i, generator := range generators {
+		if generator.IsInfinity() {
+			return fr.Element{}, fmt.Errorf("INVALID: generator %d cannot be infinity", i)
 		}
 	}
 
-	// Step 1: dom_array = (L, Q_1, H_1, ..., H_L)
-	domArray := []interface{}{L, Q1}
-	for _, h := range HPoints {
-		domArray = append(domArray, h)
+	// Step 1: dom_array = (L, ...generators)
+	domArray := make([]interface{}, 0, len(generators)+1)
+	domArray = append(domArray, L)
+	for _, generator := range generators {
+		domArray = append(domArray, generator)
 	}
 
 	// Step 2: dom_octs = serialize(dom_array) || api_id

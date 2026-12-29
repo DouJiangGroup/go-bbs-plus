@@ -70,38 +70,27 @@ func CoreVerify(pkBytes []byte, signature []byte, generators []bls12381.G1Affine
 		return false, errors.New("INVALID: generators length")
 	}
 
-	Q1 := generators[0]
-	H := generators[1:]
-
-	// Step 1: domain = calculate_domain(PK, Q_1, (H_1, ..., H_L), header, api_id)
-	domain, err := CalculateDomain(pkBytes, Q1, H, header, apiID)
+	// Step 1: domain = calculate_domain(PK, generators, header, api_id)
+	domain, err := CalculateDomain(pkBytes, generators, header, apiID)
 	if err != nil {
 		return false, err
 	}
 
-	// Step 2: B = P1 + Q_1 * domain + H_1 * msg_1 + ... + H_L * msg_L
-	var B bls12381.G1Jac
-	P1 := GetP1()
-	B.FromAffine(&P1)
+	// Step 2: B = multi_exponentiation_g1((P1, ...generators), (1, domain, ...messages))
+	bPoints := make([]bls12381.G1Affine, 0, L+2)
+	bPoints = append(bPoints, GetP1())
+	bPoints = append(bPoints, generators...)
 
-	// Q_1 * domain
-	var tmpQ bls12381.G1Jac
-	tmpQJac := bls12381.G1Jac{}
-	tmpQJac.FromAffine(&Q1)
-	tmpQ.ScalarMultiplication(&tmpQJac, domain.BigInt(new(big.Int)))
-	B.AddAssign(&tmpQ)
+	bScalars := make([]fr.Element, 0, L+2)
+	var one fr.Element
+	one.SetOne()
+	bScalars = append(bScalars, one, domain)
+	bScalars = append(bScalars, messages...)
 
-	// H_i * msg_i
-	for i := 0; i < L; i++ {
-		var tmpH bls12381.G1Jac
-		tmpHJac := bls12381.G1Jac{}
-		tmpHJac.FromAffine(&H[i])
-		tmpH.ScalarMultiplication(&tmpHJac, messages[i].BigInt(new(big.Int)))
-		B.AddAssign(&tmpH)
+	BAffine, err := MultiExponentiationG1(bPoints, bScalars)
+	if err != nil {
+		return false, err
 	}
-
-	var BAffine bls12381.G1Affine
-	BAffine.FromJacobian(&B)
 
 	// Step 3: Pairing verification
 	// The spec shows: if h(A, W) * h(A * e - B, BP2) != Identity_GT, return INVALID

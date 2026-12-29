@@ -1,5 +1,4 @@
-// IMPORTANT: This test file is just a logic sanity check, and doesn't actually test the proof logic in prove.go.
-// It uses the library's internal functions to replicate the proof generation process.
+// The deterministic helpers sanity-check proof logic against vectors; TestCoreProofGenDraft15Flow also exercises the production orchestration.
 
 package test
 
@@ -210,7 +209,7 @@ func testProofInit(pkBytes []byte, A bls12381.G1Affine, e fr.Element, generators
 	H := generators[1:]
 
 	// Calculate domain
-	domain, err := bbs.CalculateDomain(pkBytes, Q1, H, header, apiID)
+	domain, err := bbs.CalculateDomain(pkBytes, generators, header, apiID)
 	if err != nil {
 		return nil, err
 	}
@@ -450,6 +449,118 @@ func TestMockedRandomScalars(t *testing.T) {
 			bytes := scalars[i].Bytes()
 			actualHex := hex.EncodeToString(bytes[:])
 			t.Errorf("Scalar %d mismatch:\nExpected: %s\nActual:   %s", i+1, expected, actualHex)
+		}
+	}
+}
+
+func TestMultiExponentiationG1(t *testing.T) {
+	apiID := []byte(bbs.CIPHERSUITE_ID + bbs.H2G_HM2S_ID)
+	points, err := bbs.CreateGenerators(3, apiID)
+	if err != nil {
+		t.Fatalf("CreateGenerators failed: %v", err)
+	}
+
+	scalars := make([]fr.Element, 3)
+	for i := range scalars {
+		scalars[i].SetUint64(uint64(i + 2))
+	}
+
+	got, err := bbs.MultiExponentiationG1(points, scalars)
+	if err != nil {
+		t.Fatalf("MultiExponentiationG1 failed: %v", err)
+	}
+
+	var expectedJac bls12381.G1Jac
+	for i := range points {
+		var pointJac, term bls12381.G1Jac
+		pointJac.FromAffine(&points[i])
+		term.ScalarMultiplication(&pointJac, scalars[i].BigInt(new(big.Int)))
+		expectedJac.AddAssign(&term)
+	}
+	var expected bls12381.G1Affine
+	expected.FromJacobian(&expectedJac)
+	if !got.Equal(&expected) {
+		t.Fatal("MultiExponentiationG1 returned an incorrect point")
+	}
+
+	if _, err := bbs.MultiExponentiationG1(points[:2], scalars[:1]); err == nil {
+		t.Fatal("MultiExponentiationG1 accepted mismatched input lengths")
+	}
+	if _, err := bbs.MultiExponentiationG1(nil, nil); err == nil {
+		t.Fatal("MultiExponentiationG1 accepted empty inputs")
+	}
+}
+
+func TestProofInitUsesUndisclosedGeneratorsInIndexOrder(t *testing.T) {
+	apiID := []byte(bbs.CIPHERSUITE_ID + bbs.H2G_HM2S_ID)
+	generators, err := bbs.CreateGenerators(4, apiID)
+	if err != nil {
+		t.Fatalf("CreateGenerators failed: %v", err)
+	}
+
+	messages := make([]fr.Element, 3)
+	for i := range messages {
+		messages[i].SetUint64(uint64(i + 1))
+	}
+	var e fr.Element
+	e.SetOne()
+
+	initRes, err := bbs.ProofInit(
+		make([]byte, 2*bbs.OCTET_POINT_LENGTH),
+		[]any{bbs.GetP1(), e},
+		generators,
+		nil,
+		messages,
+		[]int{1},
+		apiID,
+	)
+	if err != nil {
+		t.Fatalf("ProofInit failed: %v", err)
+	}
+
+	expectedPoints := []bls12381.G1Affine{initRes.D, generators[1], generators[3]}
+	expectedScalars := []fr.Element{initRes.RandomScalars[4], initRes.RandomScalars[5], initRes.RandomScalars[6]}
+	expectedT2, err := bbs.MultiExponentiationG1(expectedPoints, expectedScalars)
+	if err != nil {
+		t.Fatalf("MultiExponentiationG1 failed: %v", err)
+	}
+	if !initRes.T2.Equal(&expectedT2) {
+		t.Fatal("ProofInit T2 did not use the undisclosed generators in index order")
+	}
+}
+
+func TestCoreProofGenDraft15Flow(t *testing.T) {
+	messages := [][]byte{mustDecodeHex("9872ad089e452c7b6e283dfac2a80d58e8d0ff71cc4d5e310a1debdda4a45f02")}
+	publicKey := mustDecodeHex("92d37d1d6cd38fea3a873953333eab23a4c0377e3e049974eb62bd45949cdeb18fb0490edcd4429adff56e65cbce42cf188b31bddbd619e419b99c2c41b38179eb001963bc3decaae0d9f702c7a8c004f207f46c734a5eae2e8e82833f3e7ea5")
+	signature := mustDecodeHex("b9a622a4b404e6ca4c85c15739d2124a1deb16df750be202e2430e169bc27fb71c44d98e6d40792033e1c452145ada95030832c5dc778334f2f1b528eced21b0b97a12025a283d78b7136bb9825d04ef")
+	header := mustDecodeHex("11223344556677889900aabbccddeeff")
+	ph := mustDecodeHex("bed231d880675ed101ead304512e043ade9958dd0241ea70b4b3957fba941501")
+	apiID := []byte(bbs.CIPHERSUITE_ID + bbs.H2G_HM2S_ID)
+	messageScalars, err := bbs.MessagesToScalars(messages, apiID)
+	if err != nil {
+		t.Fatalf("MessagesToScalars failed: %v", err)
+	}
+	generators, err := bbs.CreateGenerators(uint64(len(messages)+1), apiID)
+	if err != nil {
+		t.Fatalf("CreateGenerators failed: %v", err)
+	}
+
+	for _, disclosedIndexes := range [][]int{{0}, {}} {
+		proof, err := bbs.CoreProofGen(publicKey, signature, generators, header, ph, messageScalars, disclosedIndexes, apiID)
+		if err != nil {
+			t.Fatalf("CoreProofGen failed for indexes %v: %v", disclosedIndexes, err)
+		}
+
+		disclosedMessages := make([][]byte, len(disclosedIndexes))
+		for i, idx := range disclosedIndexes {
+			disclosedMessages[i] = messages[idx]
+		}
+		valid, err := bbs.ProofVerify(publicKey, proof, header, ph, disclosedMessages, disclosedIndexes)
+		if err != nil {
+			t.Fatalf("ProofVerify failed for indexes %v: %v", disclosedIndexes, err)
+		}
+		if !valid {
+			t.Fatalf("CoreProofGen output did not verify for indexes %v", disclosedIndexes)
 		}
 	}
 }

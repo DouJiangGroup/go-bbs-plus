@@ -87,7 +87,7 @@ func CoreProofVerify(pkBytes []byte, proof []byte, generators []bls12381.G1Affin
 		return false, err
 	}
 
-	challenge, err := ProofChallengeCalculate(initRes, disclosedMessages, disclosedIndexes, ph, apiID)
+	challenge, err := ProofChallengeCalculate(initRes, ph, apiID)
 	if err != nil {
 		return false, err
 	}
@@ -121,8 +121,8 @@ func CoreProofVerify(pkBytes []byte, proof []byte, generators []bls12381.G1Affin
 	return true, nil
 }
 
-// ProofVerifyInit initializes the proof verification. See BBS spec section 3.7.3
-func ProofVerifyInit(pkBytes []byte, proof []interface{}, generators []bls12381.G1Affine, header []byte, disclosedMessages []fr.Element, disclosedIndexes []int, apiID []byte) ([]interface{}, error) {
+// ProofVerifyInit initializes the proof verification. See BBS spec section 3.7.4
+func ProofVerifyInit(pkBytes []byte, proof []interface{}, generators []bls12381.G1Affine, header []byte, disclosedMessages []fr.Element, disclosedIndexes []int, apiID []byte) (*ProofInitRes, error) {
 	if header == nil {
 		header = []byte{}
 	}
@@ -198,10 +198,8 @@ func ProofVerifyInit(pkBytes []byte, proof []interface{}, generators []bls12381.
 		return nil, fmt.Errorf("INVALID: generators length %d, expected %d", len(generators), L+1)
 	}
 
-	Q1 := generators[0]
-	H := generators[1:]
-
-	domain, err := CalculateDomain(pkBytes, Q1, H, header, apiID)
+	// Step 1: domain = calculate_domain(PK, generators, header, api_id)
+	domain, err := CalculateDomain(pkBytes, generators, header, apiID)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +234,7 @@ func ProofVerifyInit(pkBytes []byte, proof []interface{}, generators []bls12381.
 
 	// Q_1 * domain
 	var Q1Domain bls12381.G1Jac
-	Q1Domain.FromAffine(&Q1)
+	Q1Domain.FromAffine(&generators[0])
 	Q1Domain.ScalarMultiplication(&Q1Domain, domain.BigInt(new(big.Int)))
 	Bv.AddAssign(&Q1Domain)
 
@@ -244,7 +242,7 @@ func ProofVerifyInit(pkBytes []byte, proof []interface{}, generators []bls12381.
 	for i, idx := range disclosedIndexes {
 		var HiMsgi bls12381.G1Jac
 		HiJac := bls12381.G1Jac{}
-		HiJac.FromAffine(&H[idx])
+		HiJac.FromAffine(&generators[idx+1])
 		HiMsgi.ScalarMultiplication(&HiJac, disclosedMessages[i].BigInt(new(big.Int)))
 		Bv.AddAssign(&HiMsgi)
 	}
@@ -283,7 +281,7 @@ func ProofVerifyInit(pkBytes []byte, proof []interface{}, generators []bls12381.
 	for i, j := range undisclosedIndexes {
 		var HjMHatj bls12381.G1Jac
 		HjJac := bls12381.G1Jac{}
-		HjJac.FromAffine(&H[j])
+		HjJac.FromAffine(&generators[j+1])
 		HjMHatj.ScalarMultiplication(&HjJac, commitments[i].BigInt(new(big.Int)))
 		T2.AddAssign(&HjMHatj)
 	}
@@ -291,8 +289,11 @@ func ProofVerifyInit(pkBytes []byte, proof []interface{}, generators []bls12381.
 	var T2Affine bls12381.G1Affine
 	T2Affine.FromJacobian(&T2)
 
-	// Step 5: return (Abar, Bbar, D, T1, T2, domain)
-	return []interface{}{Abar, Bbar, D, T1Affine, T2Affine, domain}, nil
+	result := &ProofInitRes{Abar: Abar, Bbar: Bbar, D: D, T1: T1Affine, T2: T2Affine, Domain: domain, L: L, DisclosedIndexes: append([]int(nil), disclosedIndexes...), DisclosedMessages: append([]fr.Element(nil), disclosedMessages...)}
+	if err := ValidateInitRes(result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // OctetsToProof deserializes a proof from octets. See BBS spec section 4.2.4.5

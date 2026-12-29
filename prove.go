@@ -73,70 +73,26 @@ func CoreProofGen(pkBytes []byte, signature []byte, generators []bls12381.G1Affi
 		apiID = []byte{}
 	}
 
-	// Deserialization steps 1-3: signature_result = octets_to_signature(signature)
 	A, e, err := OctetsToSignature(signature)
 	if err != nil {
 		return nil, err
 	}
 
-	// Deserialization steps 4-8: Validate inputs
-	L := len(messages)
-	R := len(disclosedIndexes)
-	if R > L {
-		return nil, errors.New("INVALID: more disclosed indexes than messages")
-	}
-	U := L - R
-
-	// Validate disclosed_indexes
-	for _, i := range disclosedIndexes {
-		if i < 0 || i > L-1 {
-			return nil, fmt.Errorf("INVALID: disclosed index %d out of range [0,%d]", i, L-1)
-		}
-	}
-
-	// Calculate undisclosed_indexes = (0, 1, ..., L-1) \ disclosed_indexes
-	undisclosedIndexes := make([]int, 0, U)
-	disclosedSet := make(map[int]bool)
-	for _, idx := range disclosedIndexes {
-		disclosedSet[idx] = true
-	}
-	for i := 0; i < L; i++ {
-		if !disclosedSet[i] {
-			undisclosedIndexes = append(undisclosedIndexes, i)
-		}
-	}
-
-	// Extract disclosed and undisclosed messages
-	disclosedMessages := make([]fr.Element, R)
-	for i, idx := range disclosedIndexes {
-		disclosedMessages[i] = messages[idx]
-	}
-	undisclosedMessages := make([]fr.Element, U)
-	for i, idx := range undisclosedIndexes {
-		undisclosedMessages[i] = messages[idx]
-	}
-
-	// Procedure step 1: random_scalars = calculate_random_scalars(5+U)
-	randomScalars, err := calculateRandomScalars(5 + U)
+	initRes, err := ProofInit(pkBytes, []any{A, e}, generators, header, messages, disclosedIndexes, apiID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Step 2: init_res = ProofInit(...)
-	signatureResult := []interface{}{A, e}
-	initRes, err := ProofInit(pkBytes, signatureResult, generators, randomScalars, header, messages, undisclosedIndexes, apiID)
+	if err := ValidateInitRes(initRes); err != nil {
+		return nil, err
+	}
+
+	challenge, err := ProofChallengeCalculate(initRes, ph, apiID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Step 4: challenge = ProofChallengeCalculate(...)
-	challenge, err := ProofChallengeCalculate(initRes, disclosedMessages, disclosedIndexes, ph, apiID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Step 6: proof = ProofFinalize(...)
-	proof, err := ProofFinalize(initRes, challenge, e, randomScalars, undisclosedMessages)
+	proof, err := ProofFinalize(initRes, challenge)
 	if err != nil {
 		return nil, err
 	}
@@ -144,22 +100,23 @@ func CoreProofGen(pkBytes []byte, signature []byte, generators []bls12381.G1Affi
 	return proof, nil
 }
 
-// ProofInit initializes the proof generation. See BBS spec section 3.7.1
-func ProofInit(pkBytes []byte, signature []interface{}, generators []bls12381.G1Affine, randomScalars []fr.Element, header []byte, messages []fr.Element, undisclosedIndexes []int, apiID []byte) ([]interface{}, error) {
+// ProofInit initializes the proof generation. See BBS spec section 3.7.2
+func ProofInit(pkBytes []byte, signature []any, generators []bls12381.G1Affine, header []byte, messages []fr.Element, disclosedIndexes []int, apiID []byte) (*ProofInitRes, error) {
 	if header == nil {
 		header = []byte{}
 	}
 	if messages == nil {
 		messages = []fr.Element{}
 	}
-	if undisclosedIndexes == nil {
-		undisclosedIndexes = []int{}
+	if disclosedIndexes == nil {
+		disclosedIndexes = []int{}
 	}
 	if apiID == nil {
 		apiID = []byte{}
 	}
 
 	// Deserialization
+	// 1.  (A, e) = signature
 	if len(signature) != 2 {
 		return nil, errors.New("INVALID: signature format")
 	}
@@ -172,15 +129,70 @@ func ProofInit(pkBytes []byte, signature []interface{}, generators []bls12381.G1
 		return nil, errors.New("INVALID: signature e component")
 	}
 
+	// 2.  L = length(messages)
 	L := len(messages)
-	U := len(undisclosedIndexes)
+	// 3.  R = length(disclosed_indexes)
+	R := len(disclosedIndexes)
+	// 4.  if R > L, return INVALID
+	if R > L {
+		return nil, fmt.Errorf("INVALID: more disclosed indexes than messages, %d > %d", R, L)
+	}
+	// 5.  U = L - R
+	U := L - R
 
-	// Validate random_scalars length
-	if len(randomScalars) != U+5 {
-		return nil, fmt.Errorf("INVALID: random_scalars length %d, expected %d", len(randomScalars), U+5)
+	if len(generators) != L+1 {
+		return nil, fmt.Errorf("INVALID: generators length %d, expected %d", len(generators), L+1)
 	}
 
-	// Unpack random_scalars: (r1, r2, e~, r1~, r3~, m~_j1, ..., m~_jU)
+	// 6.  for i in disclosed_indexes, if i < 0 or i > L - 1, return INVALID
+	// 7.  undisclosed_indexes = (0, 1, ..., L - 1) \ disclosed_indexes
+	// 8.  (i1, ..., iR) = disclosed_indexes
+	// 9.  (j1, ..., jU) = undisclosed_indexes
+
+	// The disclosed indexes are specified in ascending order. Their ordered
+	// complement determines the undisclosed messages and generators.
+	disclosedSet := make(map[int]bool, R)
+	for pos, idx := range disclosedIndexes {
+		if idx < 0 || idx >= L {
+			return nil, fmt.Errorf("INVALID: disclosed index %d out of range [0,%d]", idx, L-1)
+		}
+		if pos > 0 && disclosedIndexes[pos-1] >= idx {
+			return nil, errors.New("INVALID: disclosed indexes must be in strictly ascending order")
+		}
+		disclosedSet[idx] = true
+	}
+
+	undisclosedIndexes := make([]int, 0, U)
+	for i := range L {
+		if !disclosedSet[i] {
+			undisclosedIndexes = append(undisclosedIndexes, i)
+		}
+	}
+
+	// 10. disclosed_messages = (messages[i1], ..., messages[iR])
+	disclosedMessages := make([]fr.Element, R)
+	for i, idx := range disclosedIndexes {
+		disclosedMessages[i] = messages[idx]
+	}
+
+	// 11. undisclosed_messages = (messages[j1], ..., messages[jU])
+	undisclosedMessages := make([]fr.Element, U)
+	for i, idx := range undisclosedIndexes {
+		undisclosedMessages[i] = messages[idx]
+	}
+
+	// 12. undisclosed_generators = (generators[j1+1], ..., generators[jU+1])
+	undisclosedGenerators := make([]bls12381.G1Affine, U)
+	for i, idx := range undisclosedIndexes {
+		undisclosedGenerators[i] = generators[idx+1]
+	}
+
+	// Step 1: random_scalars = calculate_random_scalars(5+U)
+	randomScalars, err := calculateRandomScalars(5 + U)
+	if err != nil {
+		return nil, err
+	}
+	// Step 2: (r1, r2, e~, r1~, r3~, m~_j1, ..., m~_jU) = random_scalars
 	r1 := randomScalars[0]
 	r2 := randomScalars[1]
 	eTilde := randomScalars[2]
@@ -188,62 +200,34 @@ func ProofInit(pkBytes []byte, signature []interface{}, generators []bls12381.G1
 	r3Tilde := randomScalars[4]
 	mTildes := randomScalars[5:]
 
-	// Validate generators length
-	if len(generators) != L+1 {
-		return nil, fmt.Errorf("INVALID: generators length %d, expected %d", len(generators), L+1)
-	}
-
-	Q1 := generators[0]
-	H := generators[1:]
-
-	// ABORT conditions
-	for _, i := range undisclosedIndexes {
-		if i < 0 || i > L-1 {
-			return nil, fmt.Errorf("INVALID: undisclosed index %d out of range", i)
-		}
-	}
-	if U > L {
-		return nil, errors.New("INVALID: more undisclosed indexes than messages")
-	}
-
-	// Step 1: domain = calculate_domain(PK, Q_1, (H_1, ..., H_L), header, api_id)
-	domain, err := CalculateDomain(pkBytes, Q1, H, header, apiID)
+	// Step 3: domain = calculate_domain(PK, generators, header, api_id)
+	domain, err := CalculateDomain(pkBytes, generators, header, apiID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Step 2: B = P1 + Q_1 * domain + H_1 * msg_1 + ... + H_L * msg_L
-	var B bls12381.G1Jac
-	P1 := GetP1()
-	B.FromAffine(&P1)
-
-	// Q_1 * domain
-	var tmpQ bls12381.G1Jac
-	tmpQJac := bls12381.G1Jac{}
-	tmpQJac.FromAffine(&Q1)
-	tmpQ.ScalarMultiplication(&tmpQJac, domain.BigInt(new(big.Int)))
-	B.AddAssign(&tmpQ)
-
-	// H_i * msg_i for all messages
-	for i := 0; i < L; i++ {
-		var tmpH bls12381.G1Jac
-		tmpHJac := bls12381.G1Jac{}
-		tmpHJac.FromAffine(&H[i])
-		tmpH.ScalarMultiplication(&tmpHJac, messages[i].BigInt(new(big.Int)))
-		B.AddAssign(&tmpH)
+	// Step 4: B = multi_exponentiation_g1((P1, ...generators), (1, domain, ...messages))
+	bPoints := make([]bls12381.G1Affine, 0, L+2)
+	bPoints = append(bPoints, GetP1())
+	bPoints = append(bPoints, generators...)
+	bScalars := make([]fr.Element, 0, L+2)
+	var one fr.Element
+	one.SetOne()
+	bScalars = append(bScalars, one, domain)
+	bScalars = append(bScalars, messages...)
+	BAffine, err := MultiExponentiationG1(bPoints, bScalars)
+	if err != nil {
+		return nil, err
 	}
 
-	var BAffine bls12381.G1Affine
-	BAffine.FromJacobian(&B)
-
-	// Step 3: D = B * r2
+	// Step 5: D = B * r2
 	var D bls12381.G1Jac
 	D.FromAffine(&BAffine)
 	D.ScalarMultiplication(&D, r2.BigInt(new(big.Int)))
 	var DAffine bls12381.G1Affine
 	DAffine.FromJacobian(&D)
 
-	// Step 4: Abar = A * (r1 * r2)
+	// Step 6: Abar = A * (r1 * r2)
 	var r1r2 fr.Element
 	r1r2.Mul(&r1, &r2)
 	var Abar bls12381.G1Jac
@@ -253,64 +237,48 @@ func ProofInit(pkBytes []byte, signature []interface{}, generators []bls12381.G1
 	var AbarAffine bls12381.G1Affine
 	AbarAffine.FromJacobian(&Abar)
 
-	// Step 5: Bbar = D * r1 - Abar * e
-	var Dr1 bls12381.G1Jac
-	Dr1.FromAffine(&DAffine)
-	Dr1.ScalarMultiplication(&Dr1, r1.BigInt(new(big.Int)))
-
-	var AbarE bls12381.G1Jac
-	AbarE.FromAffine(&AbarAffine)
-	AbarE.ScalarMultiplication(&AbarE, e.BigInt(new(big.Int)))
-
-	var Bbar bls12381.G1Jac
-	Bbar.Set(&Dr1)
-	Bbar.SubAssign(&AbarE)
-	var BbarAffine bls12381.G1Affine
-	BbarAffine.FromJacobian(&Bbar)
-
-	// Step 6: T1 = Abar * e~ + D * r1~
-	var AbarETilde bls12381.G1Jac
-	AbarETilde.FromAffine(&AbarAffine)
-	AbarETilde.ScalarMultiplication(&AbarETilde, eTilde.BigInt(new(big.Int)))
-
-	var Dr1Tilde bls12381.G1Jac
-	Dr1Tilde.FromAffine(&DAffine)
-	Dr1Tilde.ScalarMultiplication(&Dr1Tilde, r1Tilde.BigInt(new(big.Int)))
-
-	var T1 bls12381.G1Jac
-	T1.Set(&AbarETilde)
-	T1.AddAssign(&Dr1Tilde)
-	var T1Affine bls12381.G1Affine
-	T1Affine.FromJacobian(&T1)
-
-	// Step 7: T2 = D * r3~ + H_j1 * m~_j1 + ... + H_jU * m~_jU
-	var T2 bls12381.G1Jac
-	T2.FromAffine(&DAffine)
-	T2.ScalarMultiplication(&T2, r3Tilde.BigInt(new(big.Int)))
-
-	// Add undisclosed message contributions
-	for i, j := range undisclosedIndexes {
-		var HjMTilde bls12381.G1Jac
-		HjJac := bls12381.G1Jac{}
-		HjJac.FromAffine(&H[j])
-		HjMTilde.ScalarMultiplication(&HjJac, mTildes[i].BigInt(new(big.Int)))
-		T2.AddAssign(&HjMTilde)
+	// Step 7: Bbar = multi_exponentiation_g1((D, Abar), (r1, -e))
+	var negE fr.Element
+	negE.Neg(&e)
+	BbarAffine, err := MultiExponentiationG1(
+		[]bls12381.G1Affine{DAffine, AbarAffine},
+		[]fr.Element{r1, negE},
+	)
+	if err != nil {
+		return nil, err
 	}
-	var T2Affine bls12381.G1Affine
-	T2Affine.FromJacobian(&T2)
 
-	// Step 8: return (Abar, Bbar, D, T1, T2, domain)
-	return []interface{}{AbarAffine, BbarAffine, DAffine, T1Affine, T2Affine, domain}, nil
+	// Step 8: T1 = multi_exponentiation_g1((Abar, D), (e~, r1~))
+	T1Affine, err := MultiExponentiationG1(
+		[]bls12381.G1Affine{AbarAffine, DAffine},
+		[]fr.Element{eTilde, r1Tilde},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 9: T2 = multi_exponentiation_g1((D, ...undisclosed_generators), (r3~, m~_j1, ..., m~_jU))
+	t2Points := make([]bls12381.G1Affine, 0, U+1)
+	t2Points = append(t2Points, DAffine)
+	t2Points = append(t2Points, undisclosedGenerators...)
+	t2Scalars := make([]fr.Element, 0, U+1)
+	t2Scalars = append(t2Scalars, r3Tilde)
+	t2Scalars = append(t2Scalars, mTildes...)
+	T2Affine, err := MultiExponentiationG1(t2Points, t2Scalars)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 10: return the ProofInitRes object.
+	result := &ProofInitRes{Abar: AbarAffine, Bbar: BbarAffine, D: DAffine, T1: T1Affine, T2: T2Affine, Domain: domain, L: L, DisclosedIndexes: append([]int(nil), disclosedIndexes...), DisclosedMessages: disclosedMessages, E: &e, UndisclosedMessages: undisclosedMessages, RandomScalars: append([]fr.Element(nil), randomScalars...)}
+	if err := ValidateInitRes(result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
-// ProofChallengeCalculate computes the challenge scalar. See BBS spec section 3.7.4
-func ProofChallengeCalculate(initRes []interface{}, disclosedMessages []fr.Element, disclosedIndexes []int, ph []byte, apiID []byte) (fr.Element, error) {
-	if disclosedMessages == nil {
-		disclosedMessages = []fr.Element{}
-	}
-	if disclosedIndexes == nil {
-		disclosedIndexes = []int{}
-	}
+// ProofChallengeCalculate computes the challenge scalar. See BBS spec section 3.7.5
+func ProofChallengeCalculate(initRes *ProofInitRes, ph []byte, apiID []byte) (fr.Element, error) {
 	if ph == nil {
 		ph = []byte{}
 	}
@@ -320,52 +288,23 @@ func ProofChallengeCalculate(initRes []interface{}, disclosedMessages []fr.Eleme
 
 	var challenge fr.Element
 
-	// Deserialization
-	R := len(disclosedIndexes)
-	if len(disclosedMessages) != R {
-		return challenge, errors.New("INVALID: disclosed messages and indexes length mismatch")
+	if err := ValidateInitRes(initRes); err != nil {
+		return challenge, err
 	}
-
-	if len(initRes) != 6 {
-		return challenge, errors.New("INVALID: init_res format")
-	}
-
-	Abar, ok := initRes[0].(bls12381.G1Affine)
-	if !ok {
-		return challenge, errors.New("INVALID: init_res Abar")
-	}
-	Bbar, ok := initRes[1].(bls12381.G1Affine)
-	if !ok {
-		return challenge, errors.New("INVALID: init_res Bbar")
-	}
-	D, ok := initRes[2].(bls12381.G1Affine)
-	if !ok {
-		return challenge, errors.New("INVALID: init_res D")
-	}
-	T1, ok := initRes[3].(bls12381.G1Affine)
-	if !ok {
-		return challenge, errors.New("INVALID: init_res T1")
-	}
-	T2, ok := initRes[4].(bls12381.G1Affine)
-	if !ok {
-		return challenge, errors.New("INVALID: init_res T2")
-	}
-	domain, ok := initRes[5].(fr.Element)
-	if !ok {
-		return challenge, errors.New("INVALID: init_res domain")
-	}
+	Abar, Bbar, D, T1, T2, domain := initRes.Abar, initRes.Bbar, initRes.D, initRes.T1, initRes.T2, initRes.Domain
+	R := len(initRes.DisclosedIndexes)
 
 	// ABORT conditions (simplified since impossible in practice)
 	// The spec checks R > 2^64-1 and len(ph) > 2^64-1, but these are impossible in Go
 
 	// Procedure step 1: c_arr = (R, i1, msg_i1, i2, msg_i2, ..., iR, msg_iR, Abar, Bbar, D, T1, T2, domain)
-	cArr := make([]interface{}, 0, 1+2*R+6)
+	cArr := make([]any, 0, 1+2*R+6)
 	cArr = append(cArr, uint64(R))
 
 	// Add disclosed index/message pairs
-	for i := 0; i < R; i++ {
-		cArr = append(cArr, uint64(disclosedIndexes[i]))
-		cArr = append(cArr, disclosedMessages[i])
+	for i := range R {
+		cArr = append(cArr, uint64(initRes.DisclosedIndexes[i]))
+		cArr = append(cArr, initRes.DisclosedMessages[i])
 	}
 
 	// Add points and domain
@@ -393,42 +332,24 @@ func ProofChallengeCalculate(initRes []interface{}, disclosedMessages []fr.Eleme
 	return challenge, nil
 }
 
-// ProofFinalize finalizes the proof calculation. See BBS spec section 3.7.2
-func ProofFinalize(initRes []interface{}, challenge fr.Element, eValue fr.Element, randomScalars []fr.Element, undisclosedMessages []fr.Element) ([]byte, error) {
-	if undisclosedMessages == nil {
-		undisclosedMessages = []fr.Element{}
+// ProofFinalize finalizes the proof calculation. See BBS spec section 3.7.3
+func ProofFinalize(initRes *ProofInitRes, challenge fr.Element) ([]byte, error) {
+	if err := ValidateInitRes(initRes); err != nil {
+		return nil, err
 	}
-
-	// Deserialization
+	if initRes.E == nil {
+		return nil, errors.New("INVALID: init_res missing e_value")
+	}
+	if initRes.RandomScalars == nil {
+		return nil, errors.New("INVALID: init_res missing random_scalars")
+	}
+	undisclosedMessages := initRes.UndisclosedMessages
+	randomScalars := initRes.RandomScalars
 	U := len(undisclosedMessages)
-	if len(randomScalars) != U+5 {
-		return nil, fmt.Errorf("INVALID: random_scalars length %d, expected %d", len(randomScalars), U+5)
-	}
-
-	// Unpack random_scalars: (r1, r2, e~, r1~, r3~, m~_j1, ..., m~_jU)
-	r1 := randomScalars[0]
-	r2 := randomScalars[1]
-	eTilde := randomScalars[2]
-	r1Tilde := randomScalars[3]
-	r3Tilde := randomScalars[4]
+	r1, r2, eTilde, r1Tilde, r3Tilde := randomScalars[0], randomScalars[1], randomScalars[2], randomScalars[3], randomScalars[4]
 	mTildes := randomScalars[5:]
-
-	// Extract Abar, Bbar, D from init_res
-	if len(initRes) < 3 {
-		return nil, errors.New("INVALID: init_res format")
-	}
-	Abar, ok := initRes[0].(bls12381.G1Affine)
-	if !ok {
-		return nil, errors.New("INVALID: init_res Abar")
-	}
-	Bbar, ok := initRes[1].(bls12381.G1Affine)
-	if !ok {
-		return nil, errors.New("INVALID: init_res Bbar")
-	}
-	D, ok := initRes[2].(bls12381.G1Affine)
-	if !ok {
-		return nil, errors.New("INVALID: init_res D")
-	}
+	Abar, Bbar, D := initRes.Abar, initRes.Bbar, initRes.D
+	eValue := *initRes.E
 
 	// Procedure step 1: r3 = r2^-1 (mod r)
 	var r3 fr.Element
@@ -461,7 +382,7 @@ func ProofFinalize(initRes []interface{}, challenge fr.Element, eValue fr.Elemen
 	}
 
 	// Step 6: proof = (Abar, Bbar, D, e^, r1^, r3^, (m^_j1, ..., m^_jU), challenge)
-	proof := make([]interface{}, 0, 7+U)
+	proof := make([]any, 0, 7+U)
 	proof = append(proof, Abar, Bbar, D, eHat, r1Hat, r3Hat)
 	for _, mHat := range mHats {
 		proof = append(proof, mHat)
@@ -482,7 +403,7 @@ func calculateRandomScalars(count int) ([]fr.Element, error) {
 	}
 
 	scalars := make([]fr.Element, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		scalar, err := randomScalar()
 		if err != nil {
 			return nil, err
@@ -493,8 +414,8 @@ func calculateRandomScalars(count int) ([]fr.Element, error) {
 	return scalars, nil
 }
 
-// ProofToOctets encodes a proof to an octet string. See BBS spec section 4.2.4.4
-func ProofToOctets(proof []interface{}) ([]byte, error) {
+// ProofToOctets encodes a proof to an octet string. See BBS spec section 4.2.5.4
+func ProofToOctets(proof []any) ([]byte, error) {
 	if len(proof) < 7 {
 		return nil, errors.New("INVALID: proof format")
 	}
