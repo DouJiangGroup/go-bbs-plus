@@ -9,6 +9,8 @@
 !/docs/**
 !/pkg/
 !/pkg/**
+!/internal/
+!/internal/**
 
 !*.go
 !go.mod

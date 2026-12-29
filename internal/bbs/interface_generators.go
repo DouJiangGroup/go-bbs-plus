@@ -7,7 +7,7 @@ import (
 
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 
-	shake256 "github.com/crisbon/go-bbs/pkg/bbs/ciphersuite/bls12381_shake256"
+	shake256 "github.com/crisbon/go-bbs/internal/bbs/ciphersuite/bls12381_shake256"
 )
 
 var (

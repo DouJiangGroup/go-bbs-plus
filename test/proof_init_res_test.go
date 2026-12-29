@@ -3,8 +3,8 @@ package test
 import (
 	"testing"
 
-	bbs "github.com/crisbon/go-bbs/pkg/bbs"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
+	bbs "github.com/crisbon/go-bbs/internal/bbs"
 )
 
 func TestValidateInitResDraft15(t *testing.T) {

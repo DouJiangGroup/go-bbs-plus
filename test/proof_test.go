@@ -9,9 +9,9 @@ import (
 	"math/big"
 	"testing"
 
-	bbs "github.com/crisbon/go-bbs/pkg/bbs"
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
+	bbs "github.com/crisbon/go-bbs/internal/bbs"
 )
 
 // seededRandomScalars generates deterministic "random" scalars from a seed
